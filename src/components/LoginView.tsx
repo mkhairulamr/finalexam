@@ -32,6 +32,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [apiStatusError, setApiStatusError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -39,10 +40,11 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
       .then((res) => {
         if (!active) return;
         setNeedsAdminSetup(res.needsSetup);
+        setApiStatusError(null);
       })
       .catch((err) => {
         if (!active) return;
-        setErrorMsg(
+        setApiStatusError(
           err instanceof Error
             ? `Gagal terhubung ke server API: ${err.message}`
             : 'Gagal terhubung ke server API.'
@@ -240,12 +242,12 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                   </button>
                 </div>
 
-                {errorMsg && (
+                {(errorMsg || apiStatusError) && (
                   <div
                     role="alert"
                     className="mb-5 px-3.5 py-2.5 text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg"
                   >
-                    {errorMsg}
+                    {errorMsg || apiStatusError}
                   </div>
                 )}
 

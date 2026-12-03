@@ -57,16 +57,36 @@ export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
 
-  // Pulihkan path asli saat Vercel melakukan rewrite /api/(.*) -> /api/index?__route=$1
+  // Normalisasi path untuk Vercel Serverless (/api/index.js) maupun rewrite query __route
   app.use((req, _res, next) => {
-    if (req.url.startsWith('/api/index')) {
-      const parsed = new URL(req.url, 'http://localhost');
-      const routeParam = parsed.searchParams.get('__route');
-      if (routeParam !== null) {
-        parsed.searchParams.delete('__route');
+    const rawUrl = req.url || '/';
+    const parsed = new URL(rawUrl, 'http://localhost');
+    const routeParam = parsed.searchParams.get('__route');
+    if (routeParam !== null) {
+      parsed.searchParams.delete('__route');
+      const qs = parsed.searchParams.toString();
+      req.url = `/api/${routeParam.replace(/^\/+/, '')}${qs ? `?${qs}` : ''}`;
+    } else if (
+      parsed.pathname === '/' ||
+      parsed.pathname === '/api' ||
+      parsed.pathname === '/api/index' ||
+      parsed.pathname === '/api/index.js'
+    ) {
+      const headerPath =
+        (typeof req.headers['x-vercel-original-path'] === 'string' &&
+          req.headers['x-vercel-original-path']) ||
+        (typeof req.headers['x-forwarded-uri'] === 'string' &&
+          req.headers['x-forwarded-uri']) ||
+        (typeof req.headers['x-matched-path'] === 'string' &&
+          req.headers['x-matched-path']) ||
+        '';
+      if (headerPath.startsWith('/api/') && !headerPath.startsWith('/api/index')) {
+        const cleanPath = headerPath.split('?')[0];
         const qs = parsed.searchParams.toString();
-        req.url = `/api/${routeParam}${qs ? `?${qs}` : ''}`;
+        req.url = `${cleanPath}${qs ? `?${qs}` : ''}`;
       }
+    } else if (!parsed.pathname.startsWith('/api/')) {
+      req.url = `/api${parsed.pathname.startsWith('/') ? '' : '/'}${parsed.pathname}${parsed.search}`;
     }
     next();
   });
@@ -312,6 +332,12 @@ export function createApiApp() {
         error: err instanceof Error ? err.message : 'Gagal mengimpor data.',
       });
     }
+  });
+
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      error: `Endpoint API tidak ditemukan (${req.method} ${req.path}).`,
+    });
   });
 
   return app;
