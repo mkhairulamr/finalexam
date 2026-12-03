@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 import { hashSecret, normalizeMotherName, safeEqualString, verifySecret } from './crypto.ts';
+import { INITIAL_STUDENT_RECORDS } from './initial-records.ts';
 import { computeSubjectRanking, type RankedScoreEntry } from './ranking.ts';
 
 export type GradeLevel = 7 | 8 | 9;
@@ -115,10 +116,27 @@ function createInitialMemoryState(): MemoryState {
     { id: 'sub-wp', code: 'WP', name: 'Web Programming', sortOrder: 2 },
   ];
 
+  const students: StudentRecord[] = [];
+  const grades: GradeRecord[] = [];
+
+  for (const entry of INITIAL_STUDENT_RECORDS) {
+    students.push({
+      id: entry.id,
+      nisn: entry.nisn,
+      fullName: entry.fullName,
+      gradeLevel: entry.gradeLevel,
+      classRoom: entry.classRoom,
+      motherNameHash: entry.motherNameHash,
+    });
+    for (const [subjectId, score] of Object.entries(entry.scores)) {
+      grades.push({ studentId: entry.id, subjectId, score });
+    }
+  }
+
   return {
-    students: [],
+    students,
     subjects,
-    grades: [],
+    grades,
     adminAccount: null,
   };
 }
