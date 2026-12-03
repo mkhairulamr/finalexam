@@ -28,6 +28,15 @@ async function requestJson<T>(
     headers,
   });
 
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error(
+      res.ok
+        ? 'Endpoint API tidak mengembalikan JSON (periksa routing /api di server).'
+        : `Permintaan gagal (${res.status})`
+    );
+  }
+
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const message =
