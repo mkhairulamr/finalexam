@@ -67,7 +67,6 @@ export function createApiApp() {
       const qs = parsed.searchParams.toString();
       req.url = `/api/${routeParam.replace(/^\/+/, '')}${qs ? `?${qs}` : ''}`;
     } else if (
-      parsed.pathname === '/' ||
       parsed.pathname === '/api' ||
       parsed.pathname === '/api/index' ||
       parsed.pathname === '/api/index.js'
@@ -85,8 +84,13 @@ export function createApiApp() {
         const qs = parsed.searchParams.toString();
         req.url = `${cleanPath}${qs ? `?${qs}` : ''}`;
       }
-    } else if (!parsed.pathname.startsWith('/api/')) {
-      req.url = `/api${parsed.pathname.startsWith('/') ? '' : '/'}${parsed.pathname}${parsed.search}`;
+    } else if (
+      parsed.pathname === '/health' ||
+      parsed.pathname.startsWith('/auth/') ||
+      parsed.pathname.startsWith('/student/') ||
+      parsed.pathname.startsWith('/admin/')
+    ) {
+      req.url = `/api${parsed.pathname}${parsed.search}`;
     }
     next();
   });
