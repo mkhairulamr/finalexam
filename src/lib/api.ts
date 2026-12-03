@@ -40,19 +40,20 @@ async function requestJson<T>(
 }
 
 export function fetchAdminStatus() {
-  return requestJson<{ needsSetup: boolean; storageMode: 'supabase' | 'memory' }>(
+  return requestJson<{ needsSetup: boolean; storageMode: 'server' }>(
     '/api/auth/admin-status'
   );
 }
 
 export function loginStudent(nisn: string, motherName: string) {
-  return requestJson<{ token: string; student: StudentProfile }>(
-    '/api/auth/student',
-    {
-      method: 'POST',
-      body: JSON.stringify({ nisn, motherName }),
-    }
-  );
+  return requestJson<{
+    token: string;
+    student: StudentProfile;
+    dashboard: StudentDashboardResponse;
+  }>('/api/auth/student', {
+    method: 'POST',
+    body: JSON.stringify({ nisn, motherName }),
+  });
 }
 
 export function loginAdmin(username: string, password: string) {

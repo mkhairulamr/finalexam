@@ -14,11 +14,11 @@ function getSigningKey(): Buffer {
   if (envSecret) {
     return crypto.createHash('sha256').update(envSecret).digest();
   }
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
-  if (serviceKey) {
+  const adminPass = process.env.ADMIN_PASSWORD?.trim();
+  if (adminPass) {
     return crypto
-      .createHmac('sha256', 'portal-nilai-smp-session-key')
-      .update(serviceKey)
+      .createHmac('sha256', 'portal-nilai-smp-admin-session-key')
+      .update(adminPass)
       .digest();
   }
   return FALLBACK_KEY;

@@ -20,6 +20,7 @@ export default function App() {
     return (
       <StudentDashboard
         token={session.token}
+        initialData={session.dashboard}
         onLogout={() => setSession(null)}
       />
     );

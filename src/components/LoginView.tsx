@@ -40,8 +40,13 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
         if (!active) return;
         setNeedsAdminSetup(res.needsSetup);
       })
-      .catch(() => {
-        // Silent fallback
+      .catch((err) => {
+        if (!active) return;
+        setErrorMsg(
+          err instanceof Error
+            ? `Gagal terhubung ke server API: ${err.message}`
+            : 'Gagal terhubung ke server API.'
+        );
       })
       .finally(() => {
         if (active) setStatusLoading(false);
@@ -59,7 +64,12 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
     setSubmitting(true);
     try {
       const res = await loginStudent(nisn, motherName);
-      onLoginSuccess({ role: 'student', token: res.token, student: res.student });
+      onLoginSuccess({
+        role: 'student',
+        token: res.token,
+        student: res.student,
+        dashboard: res.dashboard,
+      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal masuk sebagai siswa.');
     } finally {
@@ -465,7 +475,7 @@ export function LoginView({ onLoginSuccess }: LoginViewProps) {
                 </h3>
               </div>
               <p className="text-sm text-slate-600 leading-relaxed">
-                Database menerapkan Row Level Security (RLS) ketat. Endpoint siswa hanya mengembalikan data dan nilai milik akun yang terverifikasi, tanpa pernah mengirim daftar siswa lain ke perangkat pengguna.
+                Seluruh data diverifikasi dan diisolasi ketat di server per sesi pengguna. Endpoint siswa hanya mengembalikan profil dan nilai milik akun yang terverifikasi, tanpa pernah mengirim daftar siswa lain ke perangkat Anda.
               </p>
             </div>
 

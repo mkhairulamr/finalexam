@@ -1,5 +1,10 @@
 import { readSheet } from 'read-excel-file/browser';
-import type { ImportRowInput, RankedScoreEntry, SubjectItem } from '../types';
+import type {
+  AdminStudentItem,
+  ImportRowInput,
+  RankedScoreEntry,
+  SubjectItem,
+} from '../types';
 
 function detectCsvDelimiter(firstLine: string): string {
   const semicolons = (firstLine.match(/;/g) || []).length;
@@ -248,6 +253,38 @@ export function exportRankingsCsv(
   link.href = url;
   const safeSubject = subjectName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
   link.download = `peringkat_kelas_${gradeLevel}_${safeSubject}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function exportStudentsCsv(
+  gradeLevel: number,
+  subjects: SubjectItem[],
+  students: AdminStudentItem[]
+) {
+  const headers = ['NISN', 'Nama Siswa', 'Kelas', ...subjects.map((s) => s.name)];
+  const rows = students.map((st) => [
+    st.nisn,
+    st.fullName,
+    st.classRoom,
+    ...subjects.map((sub) =>
+      st.scores[sub.id] !== undefined ? String(st.scores[sub.id]) : ''
+    ),
+  ]);
+
+  const csvContent =
+    '\uFEFF' +
+    [headers, ...rows]
+      .map((row) => row.map((v) => `"${v.replace(/"/g, '""')}"`).join(','))
+      .join('\r\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `data_nilai_kelas_${gradeLevel}.csv`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

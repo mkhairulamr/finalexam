@@ -41,7 +41,7 @@ export interface RankedScoreEntry {
 export interface AdminOverviewResponse {
   subjects: SubjectItem[];
   gradeCounts: Record<GradeLevel, number>;
-  storageMode: 'supabase' | 'memory';
+  storageMode: 'server';
 }
 
 export interface AdminRankingsResponse {
@@ -73,5 +73,10 @@ export interface ImportResult {
 }
 
 export type AuthSession =
-  | { role: 'student'; token: string; student: StudentProfile }
+  | {
+      role: 'student';
+      token: string;
+      student: StudentProfile;
+      dashboard?: StudentDashboardResponse;
+    }
   | { role: 'admin'; token: string; username: string };

@@ -26,6 +26,7 @@ import {
 import {
   downloadImportTemplateCsv,
   exportRankingsCsv,
+  exportStudentsCsv,
   parseSpreadsheetFile,
 } from '../lib/spreadsheet';
 import type {
@@ -482,10 +483,7 @@ export function AdminDashboard({
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 pb-5 no-print">
           <div>
             <p className="text-xs font-medium text-slate-500">
-              Admin: {username} · Penyimpanan:{' '}
-              {overview?.storageMode === 'supabase'
-                ? 'Supabase PostgreSQL'
-                : 'Mode Preview Memori'}
+              Admin: {username} · Penyimpanan: Data Terpadu Server
             </p>
             <h1 className="text-2xl font-bold text-slate-900 mt-0.5">
               {activeSection === 'rankings' && 'Peringkat Nilai per Mata Pelajaran'}
@@ -768,14 +766,32 @@ export function AdminDashboard({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={openAddStudentModal}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Tambah Siswa &amp; Nilai</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={filteredStudents.length === 0}
+                  onClick={() =>
+                    exportStudentsCsv(
+                      gradeLevel,
+                      overview?.subjects ?? [],
+                      filteredStudents
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Ekspor CSV</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openAddStudentModal}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Tambah Siswa &amp; Nilai</span>
+                </button>
+              </div>
             </div>
 
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

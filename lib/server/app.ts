@@ -57,6 +57,20 @@ export function createApiApp() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
 
+  // Pulihkan path asli saat Vercel melakukan rewrite /api/(.*) -> /api/index?__route=$1
+  app.use((req, _res, next) => {
+    if (req.url.startsWith('/api/index')) {
+      const parsed = new URL(req.url, 'http://localhost');
+      const routeParam = parsed.searchParams.get('__route');
+      if (routeParam !== null) {
+        parsed.searchParams.delete('__route');
+        const qs = parsed.searchParams.toString();
+        req.url = `/api/${routeParam}${qs ? `?${qs}` : ''}`;
+      }
+    }
+    next();
+  });
+
   // Health & mode status
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, storageMode: getStorageMode() });
@@ -112,7 +126,8 @@ export function createApiApp() {
       }
 
       const token = signSessionToken({ role: 'student', sub: student.id });
-      res.json({ token, student });
+      const dashboard = await getStudentDashboard(student.id);
+      res.json({ token, student, dashboard });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Terjadi kesalahan saat masuk.',

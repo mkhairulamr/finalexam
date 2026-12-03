@@ -17,6 +17,7 @@ import type { StudentDashboardResponse } from '../types';
 
 interface StudentDashboardProps {
   token: string;
+  initialData?: StudentDashboardResponse;
   onLogout: () => void;
 }
 
@@ -44,9 +45,15 @@ function getScorePredicate(score: number): { label: string; barClass: string } {
   return { label: 'Perlu Penguatan', barClass: 'bg-slate-600' };
 }
 
-export function StudentDashboard({ token, onLogout }: StudentDashboardProps) {
-  const [data, setData] = useState<StudentDashboardResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+export function StudentDashboard({
+  token,
+  initialData,
+  onLogout,
+}: StudentDashboardProps) {
+  const [data, setData] = useState<StudentDashboardResponse | null>(
+    initialData ?? null
+  );
+  const [loading, setLoading] = useState(!initialData);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   async function loadData() {
@@ -65,9 +72,11 @@ export function StudentDashboard({ token, onLogout }: StudentDashboardProps) {
   }
 
   useEffect(() => {
-    loadData();
+    if (!initialData) {
+      loadData();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token]);
+  }, [token, initialData]);
 
   return (
     <MotionConfig reducedMotion="user">

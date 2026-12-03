@@ -1,4 +1,3 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 import { hashSecret, normalizeMotherName, safeEqualString, verifySecret } from './crypto.ts';
 import { INITIAL_STUDENT_RECORDS } from './initial-records.ts';
@@ -71,27 +70,33 @@ export interface ImportResult {
   errors: Array<{ row: number; nisn?: string; message: string }>;
 }
 
-function getSupabaseClient(): SupabaseClient | null {
-  const url =
-    process.env.SUPABASE_URL?.trim() ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
-    process.env.VITE_SUPABASE_URL?.trim();
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+const CANONICAL_CLASSES = [
+  'VII - Ibnu',
+  'VII - Asma',
+  'VIII - Ubay',
+  'VIII - Sumayyah',
+  'IX - Zubair',
+  'IX - Khaula',
+] as const;
 
-  if (!url || !serviceKey) {
-    return null;
-  }
-
-  return createClient(url, serviceKey, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-    },
-  });
+function normalizeClassRoom(raw: string): string {
+  const collapsed = raw.trim().replace(/\s*-\s*/g, ' - ').replace(/\s+/g, ' ');
+  const found = CANONICAL_CLASSES.find(
+    (c) => c.toLowerCase() === collapsed.toLowerCase()
+  );
+  return found ?? collapsed;
 }
 
-export function getStorageMode(): 'supabase' | 'memory' {
-  return getSupabaseClient() ? 'supabase' : 'memory';
+function inferGradeLevelFromClassRoom(classRoom: string): GradeLevel | null {
+  const s = classRoom.trim();
+  if (/^viii(?:\b|[\s-])/i.test(s) || /^8/.test(s)) return 8;
+  if (/^vii(?:\b|[\s-])/i.test(s) || /^7/.test(s)) return 7;
+  if (/^ix(?:\b|[\s-])/i.test(s) || /^9/.test(s)) return 9;
+  return null;
+}
+
+export function getStorageMode(): 'server' {
+  return 'server';
 }
 
 export function hasEnvAdminCredentials(): boolean {
@@ -100,17 +105,14 @@ export function hasEnvAdminCredentials(): boolean {
   return Boolean(user && pass);
 }
 
-// ---------------------------------------------------------------------------
-// In-Memory Seeded Store (untuk preview langsung sebelum Supabase dihubungkan)
-// ---------------------------------------------------------------------------
-interface MemoryState {
+interface StoreState {
   students: StudentRecord[];
   subjects: SubjectRecord[];
   grades: GradeRecord[];
   adminAccount: { username: string; passwordHash: string } | null;
 }
 
-function createInitialMemoryState(): MemoryState {
+function createInitialState(): StoreState {
   const subjects: SubjectRecord[] = [
     { id: 'sub-inf', code: 'INF', name: 'Informatika', sortOrder: 1 },
     { id: 'sub-wp', code: 'WP', name: 'Web Programming', sortOrder: 2 },
@@ -141,45 +143,25 @@ function createInitialMemoryState(): MemoryState {
   };
 }
 
-const globalForMemory = globalThis as unknown as { __smpPortalMemory?: MemoryState };
-function getMemory(): MemoryState {
-  if (!globalForMemory.__smpPortalMemory) {
-    globalForMemory.__smpPortalMemory = createInitialMemoryState();
+const globalForStore = globalThis as unknown as { __smpPortalStore?: StoreState };
+function getStore(): StoreState {
+  if (!globalForStore.__smpPortalStore) {
+    globalForStore.__smpPortalStore = createInitialState();
   }
-  return globalForMemory.__smpPortalMemory;
+  return globalForStore.__smpPortalStore;
 }
-
-// ---------------------------------------------------------------------------
-// Data Access Operations (Supabase or Memory)
-// ---------------------------------------------------------------------------
 
 export async function getAdminAuthStatus(): Promise<{
   needsSetup: boolean;
-  storageMode: 'supabase' | 'memory';
+  storageMode: 'server';
 }> {
-  const sb = getSupabaseClient();
   if (hasEnvAdminCredentials()) {
-    return { needsSetup: false, storageMode: sb ? 'supabase' : 'memory' };
+    return { needsSetup: false, storageMode: 'server' };
   }
-
-  if (sb) {
-    const { data, error } = await sb
-      .from('admin_accounts')
-      .select('id')
-      .limit(1);
-    if (error) {
-      throw new Error(`Supabase error: ${error.message}`);
-    }
-    return {
-      needsSetup: !data || data.length === 0,
-      storageMode: 'supabase',
-    };
-  }
-
-  const mem = getMemory();
+  const store = getStore();
   return {
-    needsSetup: mem.adminAccount === null,
-    storageMode: 'memory',
+    needsSetup: store.adminAccount === null,
+    storageMode: 'server',
   };
 }
 
@@ -198,35 +180,15 @@ export async function claimInitialAdmin(
     throw new Error('Akun admin sudah dikonfigurasi melalui Environment Variables.');
   }
 
-  const passwordHash = hashSecret(password);
-  const sb = getSupabaseClient();
-
-  if (sb) {
-    const { data: existing, error: checkError } = await sb
-      .from('admin_accounts')
-      .select('id')
-      .limit(1);
-    if (checkError) {
-      throw new Error(`Supabase error: ${checkError.message}`);
-    }
-    if (existing && existing.length > 0) {
-      throw new Error('Akun admin sudah diaktifkan sebelumnya.');
-    }
-    const { error: insertError } = await sb.from('admin_accounts').insert({
-      username: cleanUser,
-      password_hash: passwordHash,
-    });
-    if (insertError) {
-      throw new Error(`Gagal menyimpan akun admin: ${insertError.message}`);
-    }
-    return { username: cleanUser };
-  }
-
-  const mem = getMemory();
-  if (mem.adminAccount !== null) {
+  const store = getStore();
+  if (store.adminAccount !== null) {
     throw new Error('Akun admin sudah diaktifkan sebelumnya.');
   }
-  mem.adminAccount = { username: cleanUser, passwordHash };
+
+  store.adminAccount = {
+    username: cleanUser,
+    passwordHash: hashSecret(password),
+  };
   return { username: cleanUser };
 }
 
@@ -246,25 +208,13 @@ export async function authenticateAdmin(
     return null;
   }
 
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('admin_accounts')
-      .select('username, password_hash')
-      .eq('username', cleanUser)
-      .maybeSingle();
-    if (error || !data) return null;
-    const valid = verifySecret(password, data.password_hash);
-    return valid ? { username: data.username } : null;
-  }
-
-  const mem = getMemory();
-  if (!mem.adminAccount) return null;
+  const store = getStore();
+  if (!store.adminAccount) return null;
   if (
-    safeEqualString(cleanUser, mem.adminAccount.username) &&
-    verifySecret(password, mem.adminAccount.passwordHash)
+    safeEqualString(cleanUser, store.adminAccount.username) &&
+    verifySecret(password, store.adminAccount.passwordHash)
   ) {
-    return { username: mem.adminAccount.username };
+    return { username: store.adminAccount.username };
   }
   return null;
 }
@@ -277,28 +227,8 @@ export async function authenticateStudent(
   const normalizedMother = normalizeMotherName(motherName);
   if (!cleanNisn || !normalizedMother) return null;
 
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { data, error } = await sb
-      .from('students')
-      .select('id, nisn, full_name, grade_level, class_room, mother_name_hash')
-      .eq('nisn', cleanNisn)
-      .maybeSingle();
-    if (error || !data) return null;
-    if (!verifySecret(normalizedMother, data.mother_name_hash)) {
-      return null;
-    }
-    return {
-      id: data.id,
-      nisn: data.nisn,
-      fullName: data.full_name,
-      gradeLevel: data.grade_level as GradeLevel,
-      classRoom: data.class_room,
-    };
-  }
-
-  const mem = getMemory();
-  const student = mem.students.find((s) => s.nisn === cleanNisn);
+  const store = getStore();
+  const student = store.students.find((s) => s.nisn === cleanNisn);
   if (!student) return null;
   if (!verifySecret(normalizedMother, student.motherNameHash)) {
     return null;
@@ -313,92 +243,17 @@ export async function authenticateStudent(
 }
 
 export async function getStudentDashboard(studentId: string): Promise<StudentDashboardData | null> {
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { data: studentRow, error: studentErr } = await sb
-      .from('students')
-      .select('id, nisn, full_name, grade_level, class_room')
-      .eq('id', studentId)
-      .maybeSingle();
-    if (studentErr || !studentRow) return null;
-
-    const gradeLevel = studentRow.grade_level as GradeLevel;
-
-    const [{ data: subjectsRows, error: subErr }, { data: cohortStudents, error: cohortErr }] =
-      await Promise.all([
-        sb.from('subjects').select('id, code, name, sort_order').order('sort_order', { ascending: true }),
-        sb.from('students').select('id, nisn, full_name, class_room').eq('grade_level', gradeLevel),
-      ]);
-
-    if (subErr || cohortErr || !subjectsRows || !cohortStudents) {
-      throw new Error('Gagal memuat data nilai siswa.');
-    }
-
-    const cohortIds = cohortStudents.map((s) => s.id);
-    const { data: cohortGrades, error: gradesErr } = await sb
-      .from('grades')
-      .select('student_id, subject_id, score')
-      .in('student_id', cohortIds);
-
-    if (gradesErr || !cohortGrades) {
-      throw new Error('Gagal memuat daftar nilai angkatan.');
-    }
-
-    const cohortStudentMap = new Map(cohortStudents.map((s) => [s.id, s]));
-    const resultGrades: StudentSubjectGrade[] = [];
-
-    for (const subject of subjectsRows) {
-      const subjectEntries = cohortGrades
-        .filter((g) => g.subject_id === subject.id)
-        .map((g) => {
-          const st = cohortStudentMap.get(g.student_id);
-          return {
-            studentId: g.student_id,
-            nisn: st?.nisn ?? '',
-            fullName: st?.full_name ?? '',
-            classRoom: st?.class_room ?? '',
-            score: Number(g.score),
-          };
-        });
-
-      const ranked = computeSubjectRanking(subjectEntries);
-      const myEntry = ranked.find((r) => r.studentId === studentId);
-      if (myEntry) {
-        resultGrades.push({
-          subjectId: subject.id,
-          subjectCode: subject.code,
-          subjectName: subject.name,
-          score: myEntry.score,
-          rank: myEntry.rank,
-          totalInGrade: ranked.length,
-        });
-      }
-    }
-
-    return {
-      student: {
-        id: studentRow.id,
-        nisn: studentRow.nisn,
-        fullName: studentRow.full_name,
-        gradeLevel,
-        classRoom: studentRow.class_room,
-      },
-      grades: resultGrades,
-    };
-  }
-
-  // Memory fallback
-  const mem = getMemory();
-  const student = mem.students.find((s) => s.id === studentId);
+  const store = getStore();
+  const student = store.students.find((s) => s.id === studentId);
   if (!student) return null;
 
-  const cohortStudents = mem.students.filter((s) => s.gradeLevel === student.gradeLevel);
+  const cohortStudents = store.students.filter((s) => s.gradeLevel === student.gradeLevel);
   const cohortMap = new Map(cohortStudents.map((s) => [s.id, s]));
-  const subjects = [...mem.subjects].sort((a, b) => a.sortOrder - b.sortOrder);
+  const subjects = [...store.subjects].sort((a, b) => a.sortOrder - b.sortOrder);
 
   const resultGrades: StudentSubjectGrade[] = [];
   for (const subject of subjects) {
-    const entries = mem.grades
+    const entries = store.grades
       .filter((g) => g.subjectId === subject.id && cohortMap.has(g.studentId))
       .map((g) => {
         const st = cohortMap.get(g.studentId)!;
@@ -440,45 +295,17 @@ export async function getStudentDashboard(studentId: string): Promise<StudentDas
 export async function getAdminOverview(): Promise<{
   subjects: SubjectRecord[];
   gradeCounts: Record<GradeLevel, number>;
-  storageMode: 'supabase' | 'memory';
+  storageMode: 'server';
 }> {
-  const sb = getSupabaseClient();
-  if (sb) {
-    const [{ data: subjectsRows, error: subErr }, { data: studentsRows, error: stuErr }] =
-      await Promise.all([
-        sb.from('subjects').select('id, code, name, sort_order').order('sort_order', { ascending: true }),
-        sb.from('students').select('grade_level'),
-      ]);
-    if (subErr || stuErr) {
-      throw new Error('Gagal memuat ringkasan admin.');
-    }
-    const gradeCounts: Record<GradeLevel, number> = { 7: 0, 8: 0, 9: 0 };
-    for (const row of studentsRows ?? []) {
-      if (row.grade_level === 7 || row.grade_level === 8 || row.grade_level === 9) {
-        gradeCounts[row.grade_level as GradeLevel]++;
-      }
-    }
-    return {
-      subjects: (subjectsRows ?? []).map((s) => ({
-        id: s.id,
-        code: s.code,
-        name: s.name,
-        sortOrder: s.sort_order,
-      })),
-      gradeCounts,
-      storageMode: 'supabase',
-    };
-  }
-
-  const mem = getMemory();
+  const store = getStore();
   const gradeCounts: Record<GradeLevel, number> = { 7: 0, 8: 0, 9: 0 };
-  for (const s of mem.students) {
+  for (const s of store.students) {
     gradeCounts[s.gradeLevel]++;
   }
   return {
-    subjects: [...mem.subjects].sort((a, b) => a.sortOrder - b.sortOrder),
+    subjects: [...store.subjects].sort((a, b) => a.sortOrder - b.sortOrder),
     gradeCounts,
-    storageMode: 'memory',
+    storageMode: 'server',
   };
 }
 
@@ -491,68 +318,15 @@ export async function getAdminSubjectRankings(
   totalStudents: number;
   rankings: RankedScoreEntry[];
 }> {
-  const sb = getSupabaseClient();
-  if (sb) {
-    const [{ data: subRow, error: subErr }, { data: stuRows, error: stuErr }] = await Promise.all([
-      sb.from('subjects').select('id, code, name, sort_order').eq('id', subjectId).maybeSingle(),
-      sb.from('students').select('id, nisn, full_name, class_room').eq('grade_level', gradeLevel),
-    ]);
-    if (subErr || !subRow) {
-      throw new Error('Mata pelajaran tidak ditemukan.');
-    }
-    if (stuErr) {
-      throw new Error('Gagal memuat data siswa.');
-    }
-    const studentIds = (stuRows ?? []).map((s) => s.id);
-    let gradeRows: Array<{ student_id: string; score: number }> = [];
-    if (studentIds.length > 0) {
-      const { data: gData, error: gErr } = await sb
-        .from('grades')
-        .select('student_id, score')
-        .eq('subject_id', subjectId)
-        .in('student_id', studentIds);
-      if (gErr) {
-        throw new Error('Gagal memuat nilai mata pelajaran.');
-      }
-      gradeRows = gData ?? [];
-    }
-
-    const stuMap = new Map((stuRows ?? []).map((s) => [s.id, s]));
-    const entries = gradeRows
-      .filter((g) => stuMap.has(g.student_id))
-      .map((g) => {
-        const st = stuMap.get(g.student_id)!;
-        return {
-          studentId: st.id,
-          nisn: st.nisn,
-          fullName: st.full_name,
-          classRoom: st.class_room,
-          score: Number(g.score),
-        };
-      });
-
-    const rankings = computeSubjectRanking(entries);
-    return {
-      subject: {
-        id: subRow.id,
-        code: subRow.code,
-        name: subRow.name,
-        sortOrder: subRow.sort_order,
-      },
-      gradeLevel,
-      totalStudents: rankings.length,
-      rankings,
-    };
-  }
-
-  const mem = getMemory();
-  const subject = mem.subjects.find((s) => s.id === subjectId);
+  const store = getStore();
+  const subject = store.subjects.find((s) => s.id === subjectId);
   if (!subject) {
     throw new Error('Mata pelajaran tidak ditemukan.');
   }
-  const cohortStudents = mem.students.filter((s) => s.gradeLevel === gradeLevel);
+
+  const cohortStudents = store.students.filter((s) => s.gradeLevel === gradeLevel);
   const stuMap = new Map(cohortStudents.map((s) => [s.id, s]));
-  const entries = mem.grades
+  const entries = store.grades
     .filter((g) => g.subjectId === subjectId && stuMap.has(g.studentId))
     .map((g) => {
       const st = stuMap.get(g.studentId)!;
@@ -575,51 +349,13 @@ export async function getAdminSubjectRankings(
 }
 
 export async function getAdminStudents(gradeLevel: GradeLevel): Promise<AdminStudentWithGrades[]> {
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { data: stuRows, error: stuErr } = await sb
-      .from('students')
-      .select('id, nisn, full_name, grade_level, class_room')
-      .eq('grade_level', gradeLevel)
-      .order('class_room', { ascending: true })
-      .order('full_name', { ascending: true });
-    if (stuErr) {
-      throw new Error('Gagal memuat daftar siswa.');
-    }
-    const ids = (stuRows ?? []).map((s) => s.id);
-    const scoresByStudent = new Map<string, Record<string, number>>();
-    if (ids.length > 0) {
-      const { data: gRows, error: gErr } = await sb
-        .from('grades')
-        .select('student_id, subject_id, score')
-        .in('student_id', ids);
-      if (gErr) {
-        throw new Error('Gagal memuat nilai siswa.');
-      }
-      for (const g of gRows ?? []) {
-        const existing = scoresByStudent.get(g.student_id) ?? {};
-        existing[g.subject_id] = Number(g.score);
-        scoresByStudent.set(g.student_id, existing);
-      }
-    }
-
-    return (stuRows ?? []).map((s) => ({
-      id: s.id,
-      nisn: s.nisn,
-      fullName: s.full_name,
-      gradeLevel: s.grade_level as GradeLevel,
-      classRoom: s.class_room,
-      scores: scoresByStudent.get(s.id) ?? {},
-    }));
-  }
-
-  const mem = getMemory();
-  return mem.students
+  const store = getStore();
+  return store.students
     .filter((s) => s.gradeLevel === gradeLevel)
     .sort((a, b) => a.classRoom.localeCompare(b.classRoom) || a.fullName.localeCompare(b.fullName, 'id'))
     .map((s) => {
       const scores: Record<string, number> = {};
-      for (const g of mem.grades) {
+      for (const g of store.grades) {
         if (g.studentId === s.id) {
           scores[g.subjectId] = g.score;
         }
@@ -633,31 +369,6 @@ export async function getAdminStudents(gradeLevel: GradeLevel): Promise<AdminStu
         scores,
       };
     });
-}
-
-const CANONICAL_CLASSES = [
-  'VII - Ibnu',
-  'VII - Asma',
-  'VIII - Ubay',
-  'VIII - Sumayyah',
-  'IX - Zubair',
-  'IX - Khaula',
-] as const;
-
-function normalizeClassRoom(raw: string): string {
-  const collapsed = raw.trim().replace(/\s*-\s*/g, ' - ').replace(/\s+/g, ' ');
-  const found = CANONICAL_CLASSES.find(
-    (c) => c.toLowerCase() === collapsed.toLowerCase()
-  );
-  return found ?? collapsed;
-}
-
-function inferGradeLevelFromClassRoom(classRoom: string): GradeLevel | null {
-  const s = classRoom.trim();
-  if (/^viii(?:\b|[\s-])/i.test(s) || /^8/.test(s)) return 8;
-  if (/^vii(?:\b|[\s-])/i.test(s) || /^7/.test(s)) return 7;
-  if (/^ix(?:\b|[\s-])/i.test(s) || /^9/.test(s)) return 9;
-  return null;
 }
 
 export async function upsertStudentWithScores(input: {
@@ -691,89 +402,12 @@ export async function upsertStudentWithScores(input: {
     validatedScores.push({ subjectId, score: Math.round(num * 100) / 100 });
   }
 
-  const sb = getSupabaseClient();
-  if (sb) {
-    let studentId = input.id;
-    let existingHash: string | undefined;
+  const store = getStore();
+  const existingIndex = input.id
+    ? store.students.findIndex((s) => s.id === input.id)
+    : store.students.findIndex((s) => s.nisn === nisn);
 
-    if (studentId) {
-      const { data: existing } = await sb
-        .from('students')
-        .select('id, mother_name_hash')
-        .eq('id', studentId)
-        .maybeSingle();
-      existingHash = existing?.mother_name_hash;
-    } else {
-      const { data: existingByNisn } = await sb
-        .from('students')
-        .select('id, mother_name_hash')
-        .eq('nisn', nisn)
-        .maybeSingle();
-      if (existingByNisn) {
-        studentId = existingByNisn.id;
-        existingHash = existingByNisn.mother_name_hash;
-      }
-    }
-
-    const normalizedMother = input.motherName ? normalizeMotherName(input.motherName) : '';
-    const motherNameHash = normalizedMother ? hashSecret(normalizedMother) : existingHash;
-
-    if (!motherNameHash) {
-      throw new Error('Nama ibu kandung wajib diisi untuk siswa baru.');
-    }
-
-    if (studentId) {
-      const { error: updErr } = await sb
-        .from('students')
-        .update({
-          nisn,
-          full_name: fullName,
-          grade_level: gradeLevel,
-          class_room: classRoom,
-          mother_name_hash: motherNameHash,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', studentId);
-      if (updErr) throw new Error(`Gagal memperbarui siswa: ${updErr.message}`);
-    } else {
-      const { data: insData, error: insErr } = await sb
-        .from('students')
-        .insert({
-          nisn,
-          full_name: fullName,
-          grade_level: gradeLevel,
-          class_room: classRoom,
-          mother_name_hash: motherNameHash,
-        })
-        .select('id')
-        .single();
-      if (insErr || !insData) throw new Error(`Gagal menambah siswa: ${insErr?.message}`);
-      studentId = insData.id;
-    }
-
-    if (validatedScores.length > 0 && studentId) {
-      const upsertRows = validatedScores.map((s) => ({
-        student_id: studentId,
-        subject_id: s.subjectId,
-        score: s.score,
-        updated_at: new Date().toISOString(),
-      }));
-      const { error: gErr } = await sb
-        .from('grades')
-        .upsert(upsertRows, { onConflict: 'student_id,subject_id' });
-      if (gErr) throw new Error(`Gagal menyimpan nilai: ${gErr.message}`);
-    }
-
-    return { id: studentId!, nisn, fullName, gradeLevel, classRoom };
-  }
-
-  // Memory fallback
-  const mem = getMemory();
-  let existingIndex = input.id
-    ? mem.students.findIndex((s) => s.id === input.id)
-    : mem.students.findIndex((s) => s.nisn === nisn);
-
-  const duplicateNisn = mem.students.find(
+  const duplicateNisn = store.students.find(
     (s, idx) => s.nisn === nisn && idx !== existingIndex
   );
   if (duplicateNisn) {
@@ -784,9 +418,9 @@ export async function upsertStudentWithScores(input: {
   let studentId: string;
 
   if (existingIndex >= 0) {
-    const prev = mem.students[existingIndex];
+    const prev = store.students[existingIndex];
     studentId = prev.id;
-    mem.students[existingIndex] = {
+    store.students[existingIndex] = {
       ...prev,
       nisn,
       fullName,
@@ -799,7 +433,7 @@ export async function upsertStudentWithScores(input: {
       throw new Error('Nama ibu kandung wajib diisi untuk siswa baru.');
     }
     studentId = `stu-${crypto.randomUUID()}`;
-    mem.students.push({
+    store.students.push({
       id: studentId,
       nisn,
       fullName,
@@ -810,13 +444,13 @@ export async function upsertStudentWithScores(input: {
   }
 
   for (const item of validatedScores) {
-    const gIdx = mem.grades.findIndex(
+    const gIdx = store.grades.findIndex(
       (g) => g.studentId === studentId && g.subjectId === item.subjectId
     );
     if (gIdx >= 0) {
-      mem.grades[gIdx].score = item.score;
+      store.grades[gIdx].score = item.score;
     } else {
-      mem.grades.push({ studentId, subjectId: item.subjectId, score: item.score });
+      store.grades.push({ studentId, subjectId: item.subjectId, score: item.score });
     }
   }
 
@@ -824,16 +458,9 @@ export async function upsertStudentWithScores(input: {
 }
 
 export async function deleteStudentById(studentId: string): Promise<void> {
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { error } = await sb.from('students').delete().eq('id', studentId);
-    if (error) throw new Error(`Gagal menghapus siswa: ${error.message}`);
-    return;
-  }
-
-  const mem = getMemory();
-  mem.students = mem.students.filter((s) => s.id !== studentId);
-  mem.grades = mem.grades.filter((g) => g.studentId !== studentId);
+  const store = getStore();
+  store.students = store.students.filter((s) => s.id !== studentId);
+  store.grades = store.grades.filter((g) => g.studentId !== studentId);
 }
 
 export async function createSubject(code: string, name: string): Promise<SubjectRecord> {
@@ -843,50 +470,29 @@ export async function createSubject(code: string, name: string): Promise<Subject
     throw new Error('Kode dan nama mata pelajaran wajib diisi.');
   }
 
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { data: allSubs } = await sb.from('subjects').select('sort_order');
-    const maxSort = (allSubs ?? []).reduce((m, r) => Math.max(m, r.sort_order ?? 0), 0);
-    const { data, error } = await sb
-      .from('subjects')
-      .insert({ code: cleanCode, name: cleanName, sort_order: maxSort + 1 })
-      .select('id, code, name, sort_order')
-      .single();
-    if (error || !data) {
-      throw new Error(`Gagal menambah mata pelajaran: ${error?.message}`);
-    }
-    return { id: data.id, code: data.code, name: data.name, sortOrder: data.sort_order };
-  }
-
-  const mem = getMemory();
+  const store = getStore();
   if (
-    mem.subjects.some(
+    store.subjects.some(
       (s) => s.code.toLowerCase() === cleanCode.toLowerCase() || s.name.toLowerCase() === cleanName.toLowerCase()
     )
   ) {
     throw new Error('Kode atau nama mata pelajaran sudah terdaftar.');
   }
-  const maxSort = mem.subjects.reduce((m, s) => Math.max(m, s.sortOrder), 0);
+  const maxSort = store.subjects.reduce((m, s) => Math.max(m, s.sortOrder), 0);
   const created: SubjectRecord = {
     id: `sub-${crypto.randomUUID().slice(0, 8)}`,
     code: cleanCode,
     name: cleanName,
     sortOrder: maxSort + 1,
   };
-  mem.subjects.push(created);
+  store.subjects.push(created);
   return created;
 }
 
 export async function deleteSubjectById(subjectId: string): Promise<void> {
-  const sb = getSupabaseClient();
-  if (sb) {
-    const { error } = await sb.from('subjects').delete().eq('id', subjectId);
-    if (error) throw new Error(`Gagal menghapus mata pelajaran: ${error.message}`);
-    return;
-  }
-  const mem = getMemory();
-  mem.subjects = mem.subjects.filter((s) => s.id !== subjectId);
-  mem.grades = mem.grades.filter((g) => g.subjectId !== subjectId);
+  const store = getStore();
+  store.subjects = store.subjects.filter((s) => s.id !== subjectId);
+  store.grades = store.grades.filter((g) => g.subjectId !== subjectId);
 }
 
 function makeSubjectCode(name: string, existingCodes: Set<string>): string {
@@ -932,8 +538,6 @@ export async function bulkImportRows(rows: ImportRowInput[]): Promise<ImportResu
     existingCodes.add(s.code.toUpperCase());
   }
 
-  // Ensure all subjects referenced in rows exist
-  const sb = getSupabaseClient();
   for (const row of rows) {
     for (const rawKey of Object.keys(row.scores ?? {})) {
       const key = rawKey.trim().toLowerCase();
@@ -949,18 +553,13 @@ export async function bulkImportRows(rows: ImportRowInput[]): Promise<ImportResu
     }
   }
 
-  // Track existing NISNs for count accuracy
-  const existingNisnSet = new Set<string>();
-  if (sb) {
-    const { data: existingStu } = await sb.from('students').select('nisn');
-    for (const st of existingStu ?? []) existingNisnSet.add(st.nisn);
-  } else {
-    for (const st of getMemory().students) existingNisnSet.add(st.nisn);
-  }
+  const existingNisnSet = new Set<string>(
+    getStore().students.map((st) => st.nisn)
+  );
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    const rowNumber = i + 2; // 1-based header + data row
+    const rowNumber = i + 2;
     try {
       const nisn = String(row.nisn ?? '').trim();
       const fullName = String(row.fullName ?? '').trim();
